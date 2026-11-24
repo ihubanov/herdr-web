@@ -1,7 +1,10 @@
 // Tests for embed mode's URL parsing and pane pick (src/web/embed.js). Outside
 // src/web/ for the same reason as pane-poll.test.ts: that directory is served.
 import { describe, expect, test } from "bun:test";
-import { pickEmbedPane, readEmbed, readEmbedMessage } from "../src/web/embed.js";
+import {
+  EMBED_MSG, SANDBOX_FOREIGN, SANDBOX_SHARED, frameSandbox, isSharedPath,
+  pickEmbedPane, readEmbed, readEmbedMessage,
+} from "../src/web/embed.js";
 
 describe("readEmbed", () => {
   test("off when absent", () => {
@@ -98,5 +101,69 @@ describe("readEmbedMessage", () => {
     for (const data of [null, "herdr-embed:brain", { type: "herdr-input-lock" }]) {
       expect(readEmbedMessage({ origin: O, data }, O)).toBe(null);
     }
+  });
+
+  test("reads the browser toggle open and closed", () => {
+    expect(readEmbedMessage({ origin: O, data: { type: "herdr-embed:browser", open: true } }, O))
+      .toEqual({ kind: "browser", open: true });
+    expect(readEmbedMessage({ origin: O, data: { type: "herdr-embed:browser", open: false } }, O))
+      .toEqual({ kind: "browser", open: false });
+  });
+  test("ignores a browser message with a junk open", () => {
+    // "false" is a truthy string: accepting a boolean-ish payload would OPEN
+    // the view when the host asked to close it, so only a real boolean counts.
+    for (const open of [undefined, "false", "true", 0, 1, null, {}]) {
+      expect(readEmbedMessage({ origin: O, data: { type: "herdr-embed:browser", open } }, O)).toBe(null);
+    }
+  });
+  test("ignores a browser message from another origin", () => {
+    expect(readEmbedMessage({ origin: "https://evil.example", data: { type: "herdr-embed:browser", open: true } }, O))
+      .toBe(null);
+  });
+});
+
+// The sandbox split is the feature's security property: our own proxied shim
+// (which we author, and which cannot load at all without allow-same-origin)
+// versus any third-party page, which must never get it.
+describe("isSharedPath / frameSandbox", () => {
+  test("our proxied shared path is ours, mounted or not", () => {
+    for (const base of ["", "/chat"]) {
+      const url = `${base}/shared/w5%3Ap2/?resize=scale`;
+      expect(isSharedPath(url, base)).toBe(true);
+      expect(frameSandbox(url, base)).toBe(SANDBOX_SHARED);
+    }
+  });
+  test("a root-absolute /shared/ path is ours on a root mount", () => {
+    expect(isSharedPath("/shared/w5:p2/", "")).toBe(true);
+    // …and is NOT mistaken for ours when we are mounted elsewhere, unless it
+    // carries the prefix — on /chat the frame would 404, not load our shim.
+    expect(isSharedPath("/shared/w5:p2/", "/chat")).toBe(false);
+    expect(frameSandbox("/shared/w5:p2/", "/chat")).toBe(SANDBOX_FOREIGN);
+  });
+  test("an absolute third-party URL is never ours, whatever its path", () => {
+    for (const url of [
+      "http://127.0.0.1:6901/shared.html",
+      "https://evil.example/shared/w5:p2/",
+      "//evil.example/shared/w5:p2/",
+      "https://evil.example/chat/shared/w5:p2/",
+    ]) {
+      for (const base of ["", "/chat"]) {
+        expect(isSharedPath(url, base)).toBe(false);
+        expect(frameSandbox(url, base)).toBe(SANDBOX_FOREIGN);
+      }
+    }
+  });
+  test("junk and empty paths are not ours", () => {
+    for (const url of ["", "/", "/shared/", "/shared/./x", "/shared/../api/state", "/chat", "/chat/shared/"]) {
+      expect(isSharedPath(url, "")).toBe(false);
+      expect(isSharedPath(url, "/chat")).toBe(false);
+    }
+  });
+  test("the foreign sandbox never grants same-origin", () => {
+    expect(SANDBOX_FOREIGN).not.toContain("allow-same-origin");
+    expect(SANDBOX_SHARED).toContain("allow-same-origin");
+  });
+  test("the message type is the documented one", () => {
+    expect(EMBED_MSG.browser).toBe("herdr-embed:browser");
   });
 });

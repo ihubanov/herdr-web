@@ -2,13 +2,23 @@
 // left, terminal as the main surface. The fleet grid is an overlay view you
 // toggle to, and what you see before picking an agent.
 import { createGonePanes } from "./pane-poll.js";
-import { EMBED_MSG, pickEmbedPane, readEmbed, readEmbedMessage } from "./embed.js";
+import { EMBED_MSG, frameSandbox, isSharedPath, pickEmbedPane, readEmbed, readEmbedMessage } from "./embed.js";
 
 const { Terminal } = window;
 const FitAddon = window.FitAddon?.FitAddon || window.FitAddon;
 
 const token = new URLSearchParams(location.search).get("token") || "";
 const auth = (p) => token ? `${p}${p.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : p;  // cookie sessions carry no token in URLs
+// The path prefix this app is mounted under, when its host does not serve it at
+// the origin root (KAI serves it at /chat/). The bridge mints shared-display
+// URLs already carrying this prefix (HERDR_WEB_BASE_PATH); derive it from our
+// own address so the client and the server agree without a second setting.
+// "" at the root, "/chat" under /chat/, and never a trailing slash.
+const MOUNT = (() => {
+  const p = location.pathname;
+  const i = p.lastIndexOf("/");
+  return i > 0 ? p.slice(0, i).replace(/\/+$/, "") : "";
+})();
 const $ = (id) => document.getElementById(id);
 // ?embed=1[&pane=<id>][&brain=1]: chromeless, inside another app's shell (see embed.js).
 // After load the host drives the view over postMessage instead (embedMessage).
@@ -294,6 +304,9 @@ async function refreshCapability(paneId, { firstLook = false } = {}) {
     el.tstatus.textContent = `view blocked (${c.iframePolicy})`;
   }
   saidRejected = c?.iframeRejected ?? null;
+  // The host's Browser toggle is driven off this: the pane just gained or lost
+  // its advertised view, so re-post to keep its enable/disable accurate.
+  if (EMBED.embed && selected === paneId) embedActive(paneId);
 }
 
 function attach(f, mode = "observe") {
@@ -303,7 +316,7 @@ function attach(f, mode = "observe") {
   if (termSock) { try { termSock.close(); } catch {} termSock = null; }
   selected = f.pane_id;
   gonePanes.clear(f.pane_id);                    // attaching proves it is alive
-  embedPost({ type: EMBED_MSG.active, pane_id: f.pane_id });
+  embedActive(f.pane_id, { force: true });
   activeMode = mode;
   // Adopt the cached capability BEFORE switching views — setView paints the
   // button from `capability`, and a stale value flashes the previous pane's
@@ -563,6 +576,9 @@ async function startSharedBrowser() {
 /** Whether the floating window is up. Declared here, above every function that
  *  reads it: detach() runs during startup and would otherwise hit its TDZ. */
 let frameOpen = false;
+/** The url the frame is showing, as given to openFrame. Not readable back from
+ *  the element: assigning `src` resolves it against the document base. */
+let frameSrc = null;
 
 /**
  * Show an agent-advertised URL. The frame is sandboxed and must be a different
@@ -570,7 +586,11 @@ let frameOpen = false;
  * on a same-origin frame would let it drop its own sandbox and read our token.
  */
 function openFrame(url) {
-  const ours = url.startsWith("/shared/");
+  // "Ours" is our proxied shared shim, NOT a raw "/shared/" prefix: under a
+  // mount prefix the minted url reads /chat/shared/<pane>/..., and a
+  // third-party absolute URL must never be mistaken for ours by path alone.
+  // The decision lives in frameSandbox (embed.js) so it is unit-tested.
+  //
   // The sandbox depends on WHOSE page this is, which is the distinction the old
   // blanket attribute could not make.
   //
@@ -582,8 +602,9 @@ function openFrame(url) {
   //
   // An agent-advertised URL is somebody else's page and gets NO same-origin
   // privilege, on top of the policy that already refuses to frame our origin.
-  el.frame.setAttribute("sandbox",
-    ours ? "allow-scripts allow-forms allow-same-origin" : "allow-scripts allow-forms");
+  const ours = isSharedPath(url, MOUNT);
+  el.frame.setAttribute("sandbox", frameSandbox(url, MOUNT));
+  frameSrc = url;
   // A proxied display is a path on our origin, and an iframe cannot set an auth
   // header, so the token rides in the query as it does everywhere else here.
   el.frame.src = ours ? auth(url) : url;
@@ -601,6 +622,7 @@ function openFrame(url) {
 }
 function closeFrame() {
   el.frame.src = "about:blank";
+  frameSrc = null;
   el.frameurl.textContent = "";
   frameOpen = false;
   el.frameview.classList.remove("on");
@@ -1742,8 +1764,12 @@ function embedMessage(ev) {
     setEmbedView(m.view);
     return;
   }
+  if (m.kind === "browser") {
+    embedBrowser(m.open);
+    return;
+  }
   closeBrain();
-  if (m.pane_id === selected) { embedPost({ type: EMBED_MSG.active, pane_id: selected }); return; }
+  if (m.pane_id === selected) { embedActive(selected, { force: true }); return; }
   // Not listed yet (first load still in flight): embedSelect picks it up on the next fleet.
   embedWanted = m.pane_id;
   embedAttached = false;
@@ -1771,6 +1797,47 @@ function setEmbedView(target) {
     if (view === "chat") closeChat();
     setView("terminal");
   }
+}
+
+/**
+ * The embed host's Browser toggle: show or hide the current pane's shared
+ * display. Reuses openFrame/dismissFrame rather than drawing a second window,
+ * so geometry, drag/resize, the stop button and the lock-watch are shared.
+ *
+ * Opening with nothing advertised is a NO-OP, deliberately: the host disables
+ * its toggle from the capability it already reads off `active`, and fabricating
+ * a display the pane never offered would show something the host did not ask
+ * for. Closing is always honoured.
+ * @param {boolean} open */
+function embedBrowser(open) {
+  if (!open) { dismissFrame(); return; }
+  const url = capability?.iframe?.url;
+  if (!url) return;
+  closeBrain();                                    // the browser comes to the front
+  if (frameOpen && frameSrc === url) return;       // already showing this one
+  openFrame(url);
+}
+
+/** What the host needs to draw its Browser toggle, alongside the pane it just
+ *  became active, so it does not need a second round-trip. `capability` may
+ *  still be null on attach; refreshCapability posts again once it is adopted.
+ *
+ *  Posted only when the payload CHANGES (or when forced, on a pane switch): the
+ *  capability re-polls every few seconds, and a host that treats `active` as
+ *  "this pane just became active" must not be told that repeatedly. */
+let lastActive = null;
+function embedActive(paneId, { force = false } = {}) {
+  const msg = {
+    type: EMBED_MSG.active,
+    pane_id: paneId,
+    iframe: capability?.iframe ?? null,
+    iframeRejected: capability?.iframeRejected ?? null,
+    iframePolicy: capability?.iframePolicy ?? null,
+  };
+  const key = JSON.stringify(msg);
+  if (!force && key === lastActive) return;
+  lastActive = key;
+  embedPost(msg);
 }
 
 function connectEvents() {

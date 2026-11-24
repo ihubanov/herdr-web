@@ -59,15 +59,66 @@ export function pickEmbedPane(wanted, fleet, done, orFocused = false) {
 }
 
 /** Message types the host shell sends in (`herdr-embed:attach`, `herdr-embed:brain`,
- *  `herdr-embed:view`) and that embed mode posts back (`herdr-embed:ready`,
- *  `herdr-embed:active`). */
+ *  `herdr-embed:view`, `herdr-embed:browser`) and that embed mode posts back
+ *  (`herdr-embed:ready`, `herdr-embed:active`). */
 export const EMBED_MSG = /** @type {const} */ ({
   attach: "herdr-embed:attach",
   brain: "herdr-embed:brain",
+  browser: "herdr-embed:browser",
   view: "herdr-embed:view",
   ready: "herdr-embed:ready",
   active: "herdr-embed:active",
 });
+
+/** The sandbox attribute for OUR proxied shared display (see isSharedPath). */
+export const SANDBOX_SHARED = "allow-scripts allow-forms allow-same-origin";
+/** The sandbox attribute for anybody else's page — never `allow-same-origin`. */
+export const SANDBOX_FOREIGN = "allow-scripts allow-forms";
+
+/**
+ * Is `url` one of OUR proxied shared displays (the noVNC shim served through
+ * `/shared/<pane>/`), rather than somebody else's page?
+ *
+ * This is the security-relevant question in app.js's openFrame, which grants
+ * `allow-same-origin` only when the answer is yes: our shim is a document we
+ * author and needs the privilege (without it the frame is cross-origin, its ES
+ * module import is a cross-origin fetch and the auth cookie is dropped, so it
+ * loads nothing at all). A third-party page must never get it. So the test is
+ * deliberately strict about what counts as ours:
+ *  - a rooted PATH only. An absolute URL — with a scheme or protocol-relative
+ *    `//` — names another origin even when its path happens to read /shared/;
+ *  - after the optional mount prefix (`base`, e.g. "/chat" when a host serves
+ *    herdr-web under /chat/), a literal `/shared/` and a non-empty pane segment.
+ * Anything else, third-party http(s) URLs included, is not ours.
+ * @param {string} url
+ * @param {string} [base]  mount prefix, no trailing slash ("" when unmounted)
+ * @returns {boolean}
+ */
+export function isSharedPath(url, base = "") {
+  if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//")) return false;
+  // A path that climbs out or uses Windows separators is not a path we minted.
+  if (url.includes("\\") || /(^|\/)\.\.(\/|$|\?|#)/.test(url)) return false;
+  let b = typeof base === "string" ? base.replace(/\/+$/, "") : "";
+  if (b && !b.startsWith("/")) b = "/" + b;
+  const pre = `${b}/shared/`;
+  if (!url.startsWith(pre)) return false;
+  const pane = url.slice(pre.length).split(/[/?#]/)[0];
+  return pane !== "" && pane !== ".";
+}
+
+/**
+ * The sandbox attribute for a frame about to show `url`. The decision lives in
+ * one pure, tested function rather than inline in the DOM code, because it is
+ * the whole security property: `allow-same-origin` only for our own proxied
+ * shim, never for an agent-advertised third-party page (which could otherwise
+ * drop its sandbox and read this page's token).
+ * @param {string} url
+ * @param {string} [base]  mount prefix, no trailing slash ("" when unmounted)
+ * @returns {string}
+ */
+export function frameSandbox(url, base = "") {
+  return isSharedPath(url, base) ? SANDBOX_SHARED : SANDBOX_FOREIGN;
+}
 
 /**
  * Read a message from the host shell. Only same-origin messages count: the
@@ -76,13 +127,20 @@ export const EMBED_MSG = /** @type {const} */ ({
  * @param {{ origin: string, data: unknown }} ev  the MessageEvent
  * @param {string} origin                        location.origin
  * @returns {{ kind: "attach", pane_id: string } | { kind: "brain" }
- *            | { kind: "view", view: "chat" | "terminal" } | null}
+ *            | { kind: "view", view: "chat" | "terminal" }
+ *            | { kind: "browser", open: boolean } | null}
  */
 export function readEmbedMessage(ev, origin) {
   if (ev.origin !== origin) return null;
   const d = /** @type {any} */ (ev.data);
   if (!d || typeof d !== "object") return null;
   if (d.type === EMBED_MSG.brain) return { kind: "brain" };
+  // Only a real boolean counts. `"false"` is a truthy string, so accepting a
+  // "boolean-ish" payload would OPEN the view when the host asked to close it —
+  // the same reason the attach arm type-checks its pane_id.
+  if (d.type === EMBED_MSG.browser && typeof d.open === "boolean") {
+    return { kind: "browser", open: d.open };
+  }
   if (d.type === EMBED_MSG.view && (d.view === "chat" || d.view === "terminal")) {
     return { kind: "view", view: d.view };
   }

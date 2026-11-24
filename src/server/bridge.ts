@@ -189,6 +189,27 @@ async function listSessions(): Promise<Array<{ id: string; title: string | null;
 }
 
 /**
+ * The path prefix this app is MOUNTED under when a host does not serve it at the
+ * origin root. KAI reverse-proxies herdr-web at /chat/ and scopes its session
+ * cookie there, so a root-absolute `/shared/<pane>/` minted here resolves to
+ * <origin>/shared/... — past the mount, and (worse) without the hw_auth cookie.
+ * Every browser-facing URL this server mints for a shared display therefore
+ * carries this prefix. "" at the root (the default), "/chat" under /chat/.
+ * Never a trailing slash: normalise it once here, not at each call site.
+ */
+const BASE_PATH = (() => {
+  const raw = (process.env.HERDR_WEB_BASE_PATH || "").trim().replace(/\/+$/, "");
+  if (!raw || raw === "/") return "";
+  return raw.startsWith("/") ? raw : `/${raw}`;
+})();
+/** The /shared/ proxy route a browser-facing prefix maps back onto. */
+function unbasedPath(pathname: string): string {
+  if (!BASE_PATH) return pathname;
+  if (pathname === BASE_PATH) return "/";
+  return pathname.startsWith(`${BASE_PATH}/`) ? pathname.slice(BASE_PATH.length) : pathname;
+}
+
+/**
  * Cookie sessions (default ON; HERDR_WEB_COOKIE_AUTH=0 restores query-only auth). The token in
  * the URL is the credential, and a URL is on screen, in history and in bookmarks — a photo of the
  * screen is a login. So: POST /login (the sign-in page) or any page visit that arrives WITH
@@ -216,11 +237,14 @@ function cookieable(token: string): boolean {
   // named users and the admin: yes. ephemeral (pinned) guests: no — see above.
   return !!identity.resolve(token) && identity.pinState(token) === null;
 }
+/** Path the session cookie is scoped to: the mount when there is one. A root
+ *  mount keeps Path=/ — the shape every existing deployment has. */
+const COOKIE_PATH = BASE_PATH || "/";
 function setAuthCookie(req: Request, token: string): string {
-  return `${AUTH_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${AUTH_COOKIE_MAX_AGE};${secureAttr(req)}`;
+  return `${AUTH_COOKIE}=${encodeURIComponent(token)}; Path=${COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=${AUTH_COOKIE_MAX_AGE};${secureAttr(req)}`;
 }
 function clearAuthCookie(req: Request): string {
-  return `${AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0;${secureAttr(req)}`;
+  return `${AUTH_COOKIE}=; Path=${COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0;${secureAttr(req)}`;
 }
 function tokenFromPasted(v: string): string {
   const s = (v || "").trim();
@@ -492,7 +516,7 @@ async function iframeFromTokens(
     const p = new URL(v.url);
     const tail = p.pathname.replace(/^\/+/, "");
     return {
-      url: `/shared/${encodeURIComponent(paneId)}/` +
+      url: `${BASE_PATH}/shared/${encodeURIComponent(paneId)}/` +
            (tail === "shared.html" ? "" : tail) + p.search,
     };
   } catch {
@@ -1237,8 +1261,12 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
     // Serves the pane's noVNC surface through THIS origin, so it rides whatever
     // tunnel the viewer already came in on. Without it the browser modal only
     // ever worked for a viewer on the same host as herdr-web.
-    if (url.pathname.startsWith("/shared/")) {
-      const rest = url.pathname.slice("/shared/".length);
+    // Accept the mount-prefixed form too: a host that forwards /chat/shared/...
+    // verbatim must still land here, and the shim's own relative subrequests
+    // come back under the same prefix.
+    const sharedPath = unbasedPath(url.pathname);
+    if (sharedPath.startsWith("/shared/")) {
+      const rest = sharedPath.slice("/shared/".length);
       const cut = rest.indexOf("/");
       const paneId = decodeURIComponent(cut === -1 ? rest : rest.slice(0, cut));
       const sub = cut === -1 ? "" : rest.slice(cut + 1);
@@ -1284,7 +1312,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
       headers.set("cache-control", "no-cache");
       if (isEntry && viaQuery && qTok) {
         headers.append("set-cookie",
-          `${cookieName}=${encodeURIComponent(qTok)}; Path=/shared/${encodeURIComponent(paneId)}; ` +
+          `${cookieName}=${encodeURIComponent(qTok)}; Path=${BASE_PATH}/shared/${encodeURIComponent(paneId)}; ` +
           `HttpOnly;${secureAttr(req)} SameSite=Lax; Max-Age=28800`);
       }
       return new Response(res.body, { status: res.status, headers });
@@ -1705,7 +1733,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
             }
             if (action === "brain-stop") { brainView = null; armBrainIdle(); return Response.json({ ok: true }); }
             const resize = out.match(/shared\.html\?resize=(\w+)/)?.[1] ?? "scale";
-            brainView = `/shared/${encodeURIComponent(BRAIN_ID)}/?resize=${resize}`;
+            brainView = `${BASE_PATH}/shared/${encodeURIComponent(BRAIN_ID)}/?resize=${resize}`;
             armBrainIdle();  // a start nobody connects to must not run forever either
             return Response.json({ ok: true, iframe_url: brainView });
           } catch (e: any) {
