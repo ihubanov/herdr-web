@@ -159,6 +159,48 @@ describe("isSharedPath / frameSandbox", () => {
       expect(isSharedPath(url, "/chat")).toBe(false);
     }
   });
+  // Percent-encoded escapes. A literal-only ".." test passes these, but the
+  // WHATWG URL spec folds %2e as a dot when resolving, so each one lands
+  // OUTSIDE the shim while still reading "/shared/..." — and would then be
+  // granted allow-same-origin. Measured on 1f620ac: isSharedPath() answered
+  // true for every case below, while the browser resolved it to /api/state.
+  // The premise is asserted FIRST, so a future change that makes these cases
+  // stop escaping cannot leave the test passing vacuously.
+  test("percent-encoded dot segments are not ours", () => {
+    for (const esc of ["%2e%2e", ".%2e", "%2e.", "%2E%2E", "%2E.", ".%2E"]) {
+      const url = `/shared/${esc}/api/state`;
+      expect(new URL(url, "https://herdr.invalid").pathname).toBe("/api/state");
+      for (const base of ["", "/chat"]) {
+        const mounted = `${base}${url}`;
+        expect(isSharedPath(mounted, base)).toBe(false);
+        expect(frameSandbox(mounted, base)).toBe(SANDBOX_FOREIGN);
+      }
+    }
+  });
+  // The encoded separators and control chars: %2f can assemble a ".." the
+  // literal test never sees, %5c is a Windows separator, and a control char
+  // makes the parsers disagree — which is exactly what an escape needs.
+  test("encoded separators and control chars are not ours", () => {
+    for (const url of [
+      "/shared/%2f%2fevil/api/state",
+      "/shared/%2Fapi/state",
+      "/shared/w5%3Ap2%5c..%5capi/state",
+      "/shared/%5Capi/state",
+      "/shared/w5%3Ap2/\u0000api",
+      "/shared/w5%3Ap2/\u007fapi",
+      "/shared/w5%3Ap2/?u=a\u0000b",
+    ]) {
+      for (const base of ["", "/chat"]) {
+        expect(isSharedPath(`${base}${url}`, base)).toBe(false);
+      }
+    }
+  });
+  // An empty segment is not a pane: "/shared//x" has no display to name.
+  test("an empty pane segment is not ours", () => {
+    for (const base of ["", "/chat"]) {
+      expect(isSharedPath(`${base}/shared//x`, base)).toBe(false);
+    }
+  });
   test("the foreign sandbox never grants same-origin", () => {
     expect(SANDBOX_FOREIGN).not.toContain("allow-same-origin");
     expect(SANDBOX_SHARED).toContain("allow-same-origin");

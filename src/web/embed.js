@@ -75,6 +75,13 @@ export const SANDBOX_SHARED = "allow-scripts allow-forms allow-same-origin";
 /** The sandbox attribute for anybody else's page — never `allow-same-origin`. */
 export const SANDBOX_FOREIGN = "allow-scripts allow-forms";
 
+/** Resolve against a fixed, syntactically valid origin so the final check in
+ *  isSharedPath runs identically in the browser and under node. The url there
+ *  is already known to be ROOTED ("/..." and not "//..."), so which origin it
+ *  resolves against cannot change the pathname — only the parsing does, and
+ *  that parsing is exactly what the check is testing. */
+const RESOLVE_ORIGIN = "https://herdr.invalid";
+
 /**
  * Is `url` one of OUR proxied shared displays (the noVNC shim served through
  * `/shared/<pane>/`), rather than somebody else's page?
@@ -96,14 +103,48 @@ export const SANDBOX_FOREIGN = "allow-scripts allow-forms";
  */
 export function isSharedPath(url, base = "") {
   if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//")) return false;
-  // A path that climbs out or uses Windows separators is not a path we minted.
-  if (url.includes("\\") || /(^|\/)\.\.(\/|$|\?|#)/.test(url)) return false;
+
+  // Split the PATH from any query/fragment: only the path decides where this
+  // resolves, so a "//" inside ?u=http://x is not an escape while one in the
+  // path is. The same split KAI makes in KaiChatEmbedView::sharedSrc().
+  const cut = url.search(/[?#]/);
+  const path = cut === -1 ? url : url.slice(0, cut);
+
+  // 1. Escapes in the path, refused outright in EVERY spelling. A literal-only
+  // ".." test was the bug: the WHATWG URL spec folds %2e as a dot when
+  // resolving, so "/shared/%2e%2e/api/state" passes a literal test yet resolves
+  // to "/api/state" — outside the shim — and would then be granted
+  // allow-same-origin. Measured at 1f620ac: isSharedPath() returned true for
+  // %2e%2e, .%2e, %2e. and %2E%2E, each resolving to /api/state. %2f and %5c
+  // are the encoded separators (%2f can assemble a ".." the literal test never
+  // sees; %5c is a Windows separator), and a control char makes PHP's and the
+  // browser's parsers disagree, which is precisely what an escape needs.
+  if (/\.\.|%2e|%2f|%5c|\\|[\u0000-\u001f\u007f]/i.test(path)) return false;
+  if (cut !== -1 && /[\u0000-\u001f\u007f]/.test(url.slice(cut))) return false;
+
   let b = typeof base === "string" ? base.replace(/\/+$/, "") : "";
   if (b && !b.startsWith("/")) b = "/" + b;
   const pre = `${b}/shared/`;
   if (!url.startsWith(pre)) return false;
-  const pane = url.slice(pre.length).split(/[/?#]/)[0];
-  return pane !== "" && pane !== ".";
+
+  // 2. The pane segment must be a REAL segment: "" is an empty segment ("//"
+  //    in disguise) and "." resolves away, so neither can name a display.
+  const pane = path.slice(pre.length).split("/")[0];
+  if (pane === "" || pane === ".") return false;
+
+  // 3. Re-check with the browser's OWN parser, on the path it will actually
+  //    request. Normalising can only move a path up, so anything that lands
+  //    outside the shim after resolution is refused rather than framed. Gates
+  //    1 and 2 should already have caught every escape; this one holds when a
+  //    spelling slips past them, because it asks the same question the browser
+  //    will answer rather than predicting it.
+  let resolved;
+  try {
+    resolved = new URL(path, RESOLVE_ORIGIN).pathname;
+  } catch {
+    return false;
+  }
+  return resolved.startsWith(pre);
 }
 
 /**
