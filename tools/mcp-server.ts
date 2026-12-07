@@ -134,7 +134,8 @@ const TOOLS: Tool[] = [
     },
     async run(a) {
       const r = await post("/api/share", { pane_id: pane(a.pane_id), action: "url", url: String(a.url ?? "") });
-      return `Showing ${r.url}\nThe user opens it from the embedded-view button in herdr-web.`;
+      return `Showing ${r.url}\nIt opens by itself for whoever is watching this pane (unless herdr-web has ` +
+        `auto-open off); otherwise the user opens it from the view button.`;
     },
   },
 
@@ -271,6 +272,51 @@ const TOOLS: Tool[] = [
       ].filter(Boolean).join("\n");
     },
   },
+
+  {
+    name: "show_view",
+    description:
+      "Bring a view to the front in herdr-web for whoever is watching this pane. " +
+      "view \"pane\" (the default) is this pane's own browser or page, e.g. to show " +
+      "it again after the user closed it. Any other value is one of herdr-web's " +
+      "extra views by id (such as an Android screen); an unknown id is refused " +
+      "and the error lists the ids there are. Pass maximize: true to open it " +
+      "maximised in one step.\n" +
+      "It only asks the open herdr-web tabs to show it: it starts nothing, and a " +
+      "user who is not watching this pane sees nothing. Give herdr-web ~5s " +
+      "between window requests: a newer request replaces one not yet seen.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        view: { type: "string", description: "\"pane\" or an extra view's id. Defaults to \"pane\"." },
+        maximize: { type: "boolean", description: "Open it maximised." },
+        ...paneArg,
+      },
+    },
+    async run(a) {
+      const r = await post("/api/share", {
+        pane_id: pane(a.pane_id), action: "view", view: String(a.view ?? "pane"),
+        ...(a.maximize === true ? { window: "max" } : {}),
+      });
+      const what = r.view === "pane" ? "this pane's view" : `the "${r.view}" view`;
+      return `Asked herdr-web to show ${what}${r.window === "max" ? ", maximised" : ""}.`;
+    },
+  },
+
+  ...([
+    ["maximize_view", "max", "Maximise the herdr-web view window (to fill the page) for whoever is watching this pane."],
+    ["restore_view", "restore", "Return a maximised herdr-web view window to its normal size and place."],
+    ["hide_view", "close", "Close the herdr-web view window for whoever is watching this pane. " +
+      "Unlike close_view it stops nothing: the browser keeps running, and show_view brings it back."],
+  ] as const).map(([name, win, description]): Tool => ({
+    name,
+    description: description + " Acts on whatever view is open; does nothing when none is.",
+    inputSchema: { type: "object", properties: { ...paneArg } },
+    async run(a) {
+      await post("/api/share", { pane_id: pane(a.pane_id), action: "view", window: win });
+      return `Asked herdr-web to ${win === "max" ? "maximise" : win === "restore" ? "restore" : "close"} the view window.`;
+    },
+  })),
 
   {
     name: "close_view",

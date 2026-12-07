@@ -124,7 +124,9 @@ export async function gcRepo(repo: string, o: GcOptions): Promise<GcAction[]> {
       if (owner !== o.uid) { keep("owned by another user"); continue; }
     }
     if (inside(w.path, o.live)) { keep("in use"); continue; }
-    if (now - (await lastTouched(w.path)) < minIdle) { keep("recently used"); continue; }
+    // minIdle 0 means no idle wait at all. Checked apart, because a file just
+    // written can carry an mtime a fraction of a millisecond past Date.now().
+    if (minIdle > 0 && now - (await lastTouched(w.path)) < minIdle) { keep("recently used"); continue; }
 
     let why = "";
     if ((await git(repo, ["merge-base", "--is-ancestor", w.head, main])).ok) why = "merged";

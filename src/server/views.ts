@@ -95,3 +95,23 @@ export function loadViews(path: string | undefined): ViewsConfig {
   catch (e: any) { return { views: [], reserved: new Set(), errors: [`${file}: ${e?.message ?? e}`] }; }
   return parseViews(raw);
 }
+
+/**
+ * An agent drives the view window with the pane token view_request:
+ *   [target][@window][:anything]
+ * target is "pane" (its own view) or an extra view's id, and may be left out
+ * to act on whatever is open; window is max, restore or close. Examples:
+ * "android", "pane@max", "@restore", "@close". A watcher acts on each new
+ * value once, so a changed ":suffix" asks again. Anything else is null.
+ */
+export const WINDOW_ACTIONS = new Set(["max", "restore", "close"]);
+export function parseViewRequest(raw: string, viewIds: string[]):
+    { target: string | null; window: string | null; key: string } | null {
+  const key = raw.trim();
+  if (!key) return null;
+  const [target = "", win = ""] = key.split(":")[0].split("@");
+  if (!target && !win) return null;
+  if (target && target !== "pane" && !viewIds.includes(target)) return null;
+  if (win && !WINDOW_ACTIONS.has(win)) return null;
+  return { target: target || null, window: win || null, key };
+}

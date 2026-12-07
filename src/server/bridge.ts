@@ -22,7 +22,7 @@ import { detect as detectStream, detectFromPane as detectStreamFromPane, open as
 import { findTranscript, followTranscript, readBefore, TRANSCRIPT_ROOTS, type TranscriptHandle } from "./transcript.ts";
 import * as InputLock from "./input-lock.ts";
 import { slotStore, displayBusy, FIRST_SLOT, LAST_SLOT } from "./share-slots.ts";
-import { loadViews, type View } from "./views.ts";
+import { loadViews, parseViewRequest, WINDOW_ACTIONS, type View } from "./views.ts";
 import { paneTokens as makePaneTokens } from "./pane-tokens.ts";
 import { gcRepo, processCwds } from "./worktree-gc.ts";
 import { resumeCommand, SESSION_ID_RE } from "./resume.ts";
@@ -387,6 +387,25 @@ async function runningBrowser(paneId: string): Promise<{ n: number; url: string 
  * started with, so a change applies to browsers started after it.
  */
 const CDP_MODE = (process.env.HERDR_WEB_CDP_MODE || "").trim().toLowerCase() === "exclusive" ? "exclusive" : "co-drive";
+/**
+ * Open a view for whoever is watching the pane the moment an agent offers it,
+ * instead of waiting for a click on "view". HERDR_WEB_AUTO_OPEN=0 turns it off.
+ */
+const AUTO_OPEN = !/^(0|off|false|no)$/i.test((process.env.HERDR_WEB_AUTO_OPEN ?? "").trim());
+
+/**
+ * In co-drive mode the user's input never blocks the agent, so holding the
+ * lock is ceremony: the viewer just has input, and the take/release buttons
+ * go. HERDR_WEB_AUTO_INPUT=0 brings them back. Exclusive mode always keeps them.
+ */
+const AUTO_INPUT = CDP_MODE === "co-drive"
+  && !/^(0|off|false|no)$/i.test((process.env.HERDR_WEB_AUTO_INPUT ?? "").trim());
+
+/** The pane's view_request token, parsed (see parseViewRequest in views.ts). */
+function viewRequestOf(tokens: Record<string, string>) {
+  return parseViewRequest(String(tokens.view_request ?? ""), VIEWS.views.map((v) => v.id));
+}
+const VIEW_REQUEST_TTL_MS = 60_000;
 
 /** Extra views beside "View" (see views.ts). Read once at start; none when unset. */
 const VIEWS = loadViews(process.env.HERDR_WEB_VIEWS);
@@ -1676,6 +1695,8 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
           defaultLaunchCmd: DEFAULT_LAUNCH_CMD,
           lockLaunch: LOCK_LAUNCH,
           cdpMode: CDP_MODE,
+          autoOpen: AUTO_OPEN,
+          autoInput: AUTO_INPUT,
           // A url view refused by the iframe policy is still listed, with the
           // reason, so its button can say why instead of vanishing.
           views: VIEWS.views.map((v) => {
@@ -1792,6 +1813,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
           // blank terminal.
           tui: !!tokens.pane_tui,
           iframe, iframeRejected, iframePolicy: IFRAME_POLICY,
+          viewRequest: viewRequestOf(tokens),
         });
       }
 
@@ -1956,6 +1978,29 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
         const scope = paneScope(req);
         if (scope && scope !== paneId) return Response.json({ error: "this token is for another pane" }, { status: 403 });
         if (scope && action.startsWith("brain")) return Response.json({ error: "not with a pane token" }, { status: 403 });
+
+        // Bring a view to the front for whoever watches this pane: its own
+        // browser ("pane") or an extra view. Only asks; starts nothing.
+        if (action === "view") {
+          const target = b?.view == null || b.view === "" ? "" : String(b.view);
+          const win = b?.window == null || b.window === "" ? "" : String(b.window);
+          const raw = `${target}${win ? `@${win}` : ""}`;
+          if (!parseViewRequest(raw, VIEWS.views.map((v) => v.id))) {
+            return Response.json({
+              error: !raw ? "give view, window, or both"
+                : win && !WINDOW_ACTIONS.has(win) ? `window must be max, restore or close`
+                : `no view "${target}"`,
+              views: ["pane", ...VIEWS.views.map((v) => v.id)],
+            }, { status: 404 });
+          }
+          await call("pane.report_metadata", {
+            // Its own source: a source's report replaces that source's tokens,
+            // and "herdr-web" holds the pane's iframe_url.
+            pane_id: paneId, source: "herdr-web-view",
+            tokens: { view_request: `${raw}:${Date.now()}` }, ttl_ms: VIEW_REQUEST_TTL_MS,
+          });
+          return Response.json({ ok: true, view: target || null, window: win || null, auto_open: AUTO_OPEN });
+        }
 
         const here = dirname(new URL(import.meta.url).pathname);
         const tools = join(here, "..", "..", "tools");

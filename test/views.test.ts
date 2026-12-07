@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadViews, parseViews } from "../src/server/views.ts";
+import { loadViews, parseViewRequest, parseViews } from "../src/server/views.ts";
 
 describe("parseViews", () => {
   test("a vnc view and a url view", () => {
@@ -68,5 +68,22 @@ describe("loadViews", () => {
     const bad = loadViews(join(dir, "bad.json"));
     expect(bad.views).toEqual([]);
     expect(bad.errors.length).toBe(1);
+  });
+});
+
+describe("parseViewRequest", () => {
+  const ids = ["android"];
+  test("a target, a window action, or both; the suffix only makes it new", () => {
+    expect(parseViewRequest("android", ids)).toEqual({ target: "android", window: null, key: "android" });
+    expect(parseViewRequest("pane@max:17", ids)).toEqual({ target: "pane", window: "max", key: "pane@max:17" });
+    expect(parseViewRequest("@restore:1", ids)).toEqual({ target: null, window: "restore", key: "@restore:1" });
+    expect(parseViewRequest("@close", ids)?.window).toBe("close");
+  });
+
+  test("unknown views, unknown actions and empty values are ignored", () => {
+    expect(parseViewRequest("ios", ids)).toBeNull();
+    expect(parseViewRequest("android@huge", ids)).toBeNull();
+    expect(parseViewRequest("", ids)).toBeNull();
+    expect(parseViewRequest(":5", ids)).toBeNull();
   });
 });
