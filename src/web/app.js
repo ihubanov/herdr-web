@@ -298,7 +298,7 @@ async function refreshCapability(paneId, { firstLook = false } = {}) {
   const req = c?.viewRequest ?? null;
   if (req && req.key !== seenRequest.get(paneId)) {
     seenRequest.set(paneId, req.key);
-    if (!firstLook) honourViewRequest(req.id);
+    if (!firstLook) void honourViewRequest(req);
   }
 
   // A rejected advertisement is worth saying out loud: an agent asked to show
@@ -612,6 +612,8 @@ window.addEventListener("message", (ev) => {
 
 function fitFrame(fw, fh) {
   if (!(fw > 0 && fh > 0)) return;
+  // Maximised (by the user or an agent) stays maximised; restore uses the record.
+  if (el.frameview.classList.contains("max")) return;
   const host = el.frameview.offsetParent || document.body;
   const W = host.clientWidth || window.innerWidth;
   const H = host.clientHeight || window.innerHeight;
@@ -644,17 +646,23 @@ async function openView(v, b) {
 const closedUrl = new Map();
 const seenRequest = new Map();
 
-function honourViewRequest(id) {
-  if (id === "pane") {
+async function honourViewRequest({ target, window: win }) {
+  if (target === "pane") {
     const url = capability?.iframe?.url;
     if (!url) { el.tstatus.textContent = "the agent asked to show its browser, but none is offered"; return; }
     if (!frameOpen || frameView || frameUrl !== url) openFrame(url);
-    return;
+  } else if (target && !(frameOpen && frameView === target)) {
+    const v = me?.views?.find((x) => x.id === target);
+    const b = document.querySelector(`#viewbtns button[data-view="${CSS.escape(target)}"]`);
+    if (!v || !b || b.disabled) return;
+    await openView(v, b);
   }
-  if (frameOpen && frameView === id) return;
-  const v = me?.views?.find((x) => x.id === id);
-  const b = document.querySelector(`#viewbtns button[data-view="${CSS.escape(id)}"]`);
-  if (v && b && !b.disabled) void openView(v, b);
+  if (!win || !frameOpen) return;
+  // An agent closing the window is not the user closing it: the view may be
+  // offered again later and should come back then.
+  if (win === "close") { closeFrame(); if (view === "terminal") setTimeout(refit, 40); return; }
+  const maxed = el.frameview.classList.contains("max");
+  if ((win === "max") !== maxed) toggleMax();
 }
 
 /** Whether the floating window is up. Declared here, above every function that
@@ -973,14 +981,27 @@ let lockState = null;
 let lockHeld = false;         // do WE hold it (so we know to heartbeat)
 
 function pushLockToFrame() {
+  // Auto input (co-drive): the viewer always has input; the lock only shows
+  // when the agent says it is driving.
+  const state = me?.autoInput ? { ...(lockState ?? {}), owner: "user" } : lockState;
   try {
     el.frame.contentWindow?.postMessage(
-      { kind: "herdr-input-lock", state: lockState }, "*");
+      { kind: "herdr-input-lock", state }, "*");
   } catch { /* frame not ready */ }
 }
 
 function renderLock() {
   const s = lockState;
+  if (me?.autoInput) {
+    const agent = s?.owner === "agent";
+    el.lockstate.className = agent ? "theirs" : "mine";
+    el.lockstate.textContent = agent ? `agent driving too${s.label ? ` (${s.label})` : ""}` : "input: yours";
+    el.lockstate.title = "Co-drive: you and the agent can both drive this display";
+    el.locktake.style.display = "none";
+    el.lockrelease.style.display = "none";
+    pushLockToFrame();
+    return;
+  }
   const mine = s?.owner === "user";
   const theirs = s?.owner === "agent";
   el.lockstate.className = mine ? "mine" : theirs ? "theirs" : "";

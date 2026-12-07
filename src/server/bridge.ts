@@ -22,7 +22,7 @@ import { detect as detectStream, detectFromPane as detectStreamFromPane, open as
 import { findTranscript, followTranscript, readBefore, TRANSCRIPT_ROOTS, type TranscriptHandle } from "./transcript.ts";
 import * as InputLock from "./input-lock.ts";
 import { slotStore, displayBusy, FIRST_SLOT, LAST_SLOT } from "./share-slots.ts";
-import { loadViews, type View } from "./views.ts";
+import { loadViews, parseViewRequest, WINDOW_ACTIONS, type View } from "./views.ts";
 import { paneTokens as makePaneTokens } from "./pane-tokens.ts";
 import { gcRepo, processCwds } from "./worktree-gc.ts";
 import { resumeCommand, SESSION_ID_RE } from "./resume.ts";
@@ -394,17 +394,16 @@ const CDP_MODE = (process.env.HERDR_WEB_CDP_MODE || "").trim().toLowerCase() ===
 const AUTO_OPEN = !/^(0|off|false|no)$/i.test((process.env.HERDR_WEB_AUTO_OPEN ?? "").trim());
 
 /**
- * An agent asks for a view to come to the front with the pane token
- * view_request: "pane" for its own browser, or an extra view's id, optionally
- * followed by ":<anything>". A watcher acts on each new value once, so a
- * changed suffix asks again for the same view. Unknown ids are ignored.
+ * In co-drive mode the user's input never blocks the agent, so holding the
+ * lock is ceremony: the viewer just has input, and the take/release buttons
+ * go. HERDR_WEB_AUTO_INPUT=0 brings them back. Exclusive mode always keeps them.
  */
-function viewRequestOf(tokens: Record<string, string>): { id: string; key: string } | null {
-  const key = String(tokens.view_request ?? "").trim();
-  if (!key) return null;
-  const id = key.split(":")[0];
-  if (id !== "pane" && !VIEWS.views.some((v) => v.id === id)) return null;
-  return { id, key };
+const AUTO_INPUT = CDP_MODE === "co-drive"
+  && !/^(0|off|false|no)$/i.test((process.env.HERDR_WEB_AUTO_INPUT ?? "").trim());
+
+/** The pane's view_request token, parsed (see parseViewRequest in views.ts). */
+function viewRequestOf(tokens: Record<string, string>) {
+  return parseViewRequest(String(tokens.view_request ?? ""), VIEWS.views.map((v) => v.id));
 }
 const VIEW_REQUEST_TTL_MS = 60_000;
 
@@ -1697,6 +1696,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
           lockLaunch: LOCK_LAUNCH,
           cdpMode: CDP_MODE,
           autoOpen: AUTO_OPEN,
+          autoInput: AUTO_INPUT,
           // A url view refused by the iframe policy is still listed, with the
           // reason, so its button can say why instead of vanishing.
           views: VIEWS.views.map((v) => {
@@ -1982,17 +1982,24 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
         // Bring a view to the front for whoever watches this pane: its own
         // browser ("pane") or an extra view. Only asks; starts nothing.
         if (action === "view") {
-          const id = String(b?.view ?? "pane");
-          if (id !== "pane" && !VIEWS.views.some((v) => v.id === id)) {
-            return Response.json({ error: `no view "${id}"`, views: VIEWS.views.map((v) => v.id) }, { status: 404 });
+          const target = b?.view == null || b.view === "" ? "" : String(b.view);
+          const win = b?.window == null || b.window === "" ? "" : String(b.window);
+          const raw = `${target}${win ? `@${win}` : ""}`;
+          if (!parseViewRequest(raw, VIEWS.views.map((v) => v.id))) {
+            return Response.json({
+              error: !raw ? "give view, window, or both"
+                : win && !WINDOW_ACTIONS.has(win) ? `window must be max, restore or close`
+                : `no view "${target}"`,
+              views: ["pane", ...VIEWS.views.map((v) => v.id)],
+            }, { status: 404 });
           }
           await call("pane.report_metadata", {
             // Its own source: a source's report replaces that source's tokens,
             // and "herdr-web" holds the pane's iframe_url.
             pane_id: paneId, source: "herdr-web-view",
-            tokens: { view_request: `${id}:${Date.now()}` }, ttl_ms: VIEW_REQUEST_TTL_MS,
+            tokens: { view_request: `${raw}:${Date.now()}` }, ttl_ms: VIEW_REQUEST_TTL_MS,
           });
-          return Response.json({ ok: true, view: id, auto_open: AUTO_OPEN });
+          return Response.json({ ok: true, view: target || null, window: win || null, auto_open: AUTO_OPEN });
         }
 
         const here = dirname(new URL(import.meta.url).pathname);

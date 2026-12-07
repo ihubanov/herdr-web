@@ -422,16 +422,27 @@ until the agent offers a different one or asks for it. Nobody is switched to
 another pane: a user on a different pane sees nothing. `HERDR_WEB_AUTO_OPEN=0`
 goes back to waiting for a click on **view**.
 
-An agent can also bring a view to the front by name, with the pane token
-`view_request`: `pane` for its own view, or an extra view's id. Each new value
-is acted on once, so add `:<anything>` to ask again for the same view:
+An agent can also drive the window, with the pane token `view_request`:
+`[target][@window][:anything]`. The target is `pane` (its own view) or an extra
+view's id, and can be left out to act on whatever is open; the window action is
+`max`, `restore` or `close` (close hides the window and stops nothing). So
+`android`, `pane@max`, `@restore`, `@close`. Each new value is acted on once, so
+add `:<anything>` to ask again:
 
 ```bash
 herdr pane report-metadata "$HERDR_PANE_ID" --source my-agent \
   --token "view_request=android:$(date +%s)" --ttl-ms 60000
 ```
 
-The MCP tool `show_view` below does the same. An unknown id is ignored. The
+The MCP tools `show_view`, `maximize_view`, `restore_view` and `hide_view` below
+do the same. Anything not understood is ignored. herdr-web looks every 5s, so a
+request replaces one it has not seen yet: open and maximise in one value
+(`android@max`), not two.
+
+**Input in co-drive mode.** Whoever opens the view simply has input: the agent
+is never blocked by it, so there is no **take input** / **release** to click,
+and the bar shows "agent driving too" while the agent holds the lock.
+`HERDR_WEB_AUTO_INPUT=0` brings the buttons back; exclusive mode always has them. The
 window remembers its size and place separately for the pane's view and for each
 extra view, so a phone-shaped view does not reshape the browser.
 
@@ -456,7 +467,8 @@ or in `.mcp.json`:
 | `show_url` | put a page you are already serving in the user's window |
 | `open_shared_browser` | start the shared browser and show it; returns the **gate** address |
 | `take_input` / `release_input` | the input lock: shown to the user, and enforced by the CDP gate in exclusive mode |
-| `show_view` | bring this pane's view, or an extra view by id, to the front |
+| `show_view` | bring this pane's view, or an extra view by id, to the front (optionally maximised) |
+| `maximize_view` / `restore_view` / `hide_view` | maximise, restore or hide the view window |
 | `view_status` | what is being shown, and who holds input |
 | `close_view` | stop showing, and shut the display down |
 
