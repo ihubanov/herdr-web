@@ -413,6 +413,28 @@ A display number a view uses is kept out of the pane browsers' slots (50–89): 
 `vnc` port on loopback 5900+N reserves N, and `reserve` lists any others. The
 file is read when the bridge starts; problems with it are logged as `[views]`.
 
+### Opening by itself
+
+When an agent starts offering a view on a pane (the shared browser coming up,
+`show_url`, Squire's shared session), the window **opens by itself** for whoever
+is watching that pane. A user who closed a view is not shown the same URL again
+until the agent offers a different one or asks for it. Nobody is switched to
+another pane: a user on a different pane sees nothing. `HERDR_WEB_AUTO_OPEN=0`
+goes back to waiting for a click on **view**.
+
+An agent can also bring a view to the front by name, with the pane token
+`view_request`: `pane` for its own view, or an extra view's id. Each new value
+is acted on once, so add `:<anything>` to ask again for the same view:
+
+```bash
+herdr pane report-metadata "$HERDR_PANE_ID" --source my-agent \
+  --token "view_request=android:$(date +%s)" --ttl-ms 60000
+```
+
+The MCP tool `show_view` below does the same. An unknown id is ignored. The
+window remembers its size and place separately for the pane's view and for each
+extra view, so a phone-shaped view does not reshape the browser.
+
 ### For agents: `tools/mcp-server.ts`
 
 The same thing as MCP tools, so a model reads the rules *before* it acts rather
@@ -434,6 +456,7 @@ or in `.mcp.json`:
 | `show_url` | put a page you are already serving in the user's window |
 | `open_shared_browser` | start the shared browser and show it; returns the **gate** address |
 | `take_input` / `release_input` | the input lock: shown to the user, and enforced by the CDP gate in exclusive mode |
+| `show_view` | bring this pane's view, or an extra view by id, to the front |
 | `view_status` | what is being shown, and who holds input |
 | `close_view` | stop showing, and shut the display down |
 

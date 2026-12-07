@@ -134,7 +134,8 @@ const TOOLS: Tool[] = [
     },
     async run(a) {
       const r = await post("/api/share", { pane_id: pane(a.pane_id), action: "url", url: String(a.url ?? "") });
-      return `Showing ${r.url}\nThe user opens it from the embedded-view button in herdr-web.`;
+      return `Showing ${r.url}\nIt opens by itself for whoever is watching this pane (unless herdr-web has ` +
+        `auto-open off); otherwise the user opens it from the view button.`;
     },
   },
 
@@ -269,6 +270,29 @@ const TOOLS: Tool[] = [
         `policy : ${cap?.iframePolicy ?? "unknown"}`,
         `input  : ${owner ? `${owner}${lock.label ? ` (${lock.label})` : ""}` : "free"}`,
       ].filter(Boolean).join("\n");
+    },
+  },
+
+  {
+    name: "show_view",
+    description:
+      "Bring a view to the front in herdr-web for whoever is watching this pane. " +
+      "view \"pane\" (the default) is this pane's own browser or page, e.g. to show " +
+      "it again after the user closed it. Any other value is one of herdr-web's " +
+      "extra views by id (such as an Android screen); an unknown id is refused " +
+      "and the error lists the ids there are.\n" +
+      "It only asks the open herdr-web tabs to show it: it starts nothing, and a " +
+      "user who is not watching this pane sees nothing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        view: { type: "string", description: "\"pane\" or an extra view's id. Defaults to \"pane\"." },
+        ...paneArg,
+      },
+    },
+    async run(a) {
+      const r = await post("/api/share", { pane_id: pane(a.pane_id), action: "view", view: String(a.view ?? "pane") });
+      return `Asked herdr-web to show ${r.view === "pane" ? "this pane's view" : `the "${r.view}" view`}.`;
     },
   },
 

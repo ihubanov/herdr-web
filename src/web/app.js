@@ -285,7 +285,20 @@ async function refreshCapability(paneId, { firstLook = false } = {}) {
     // An extra view the user opened is not the agent's to replace or withdraw.
     if (now && frameOpen && !frameView) openFrame(now);         // the agent replaced what it shows
     else if (!now && frameOpen && !frameView) dismissFrame();   // …or withdrew it
+    // A newly offered view comes up by itself for whoever watches the pane,
+    // unless the user closed this very URL before.
+    else if (now && !frameOpen && me?.autoOpen && closedUrl.get(paneId) !== now) openFrame(now);
     else if (now) el.tstatus.textContent = "a view is being offered — open it with the view button";
+  }
+
+  // An agent asked for a view by name (pane token view_request). Each new
+  // request is acted on once; the first look only records it, so selecting a
+  // pane does not replay an old request. An explicit request may replace an
+  // extra view the user has open: the agent asked for exactly this.
+  const req = c?.viewRequest ?? null;
+  if (req && req.key !== seenRequest.get(paneId)) {
+    seenRequest.set(paneId, req.key);
+    if (!firstLook) honourViewRequest(req.id);
   }
 
   // A rejected advertisement is worth saying out loud: an agent asked to show
@@ -626,6 +639,24 @@ async function openView(v, b) {
   }
 }
 
+/** Per pane: the offered URL the user closed (so it is not auto-opened
+ *  again), and the last view_request acted on. */
+const closedUrl = new Map();
+const seenRequest = new Map();
+
+function honourViewRequest(id) {
+  if (id === "pane") {
+    const url = capability?.iframe?.url;
+    if (!url) { el.tstatus.textContent = "the agent asked to show its browser, but none is offered"; return; }
+    if (!frameOpen || frameView || frameUrl !== url) openFrame(url);
+    return;
+  }
+  if (frameOpen && frameView === id) return;
+  const v = me?.views?.find((x) => x.id === id);
+  const b = document.querySelector(`#viewbtns button[data-view="${CSS.escape(id)}"]`);
+  if (v && b && !b.disabled) void openView(v, b);
+}
+
 /** Whether the floating window is up. Declared here, above every function that
  *  reads it: detach() runs during startup and would otherwise hit its TDZ. */
 let frameOpen = false;
@@ -688,6 +719,7 @@ function closeFrame() {
 
 function dismissFrame() {
   if (!frameOpen) return;
+  if (!frameView && frameUrl && selected) closedUrl.set(selected, frameUrl);
   closeFrame();
   // Nothing to restore: the view underneath was never hidden.
   if (view === "terminal") setTimeout(refit, 40);
@@ -783,9 +815,15 @@ document.addEventListener("keydown", (e) => {
  */
 const GEOM_KEY = "herdr.frame.geom";
 const WIN_MIN_W = 320, WIN_MIN_H = 200;
+// One record per thing the frame shows: the pane's browser, and each extra
+// view. A phone-shaped view fitted to its screen must not come back as the
+// shape of the browser window. The old single record may hold exactly that
+// shape, so it is dropped rather than inherited.
+try { localStorage.removeItem(GEOM_KEY); } catch { /* private mode */ }
+const geomKey = () => `${GEOM_KEY}.${frameView ? `view.${frameView}` : "pane"}`;
 
 function readGeom() {
-  try { return JSON.parse(localStorage.getItem(GEOM_KEY) || "null"); } catch { return null; }
+  try { return JSON.parse(localStorage.getItem(geomKey()) || "null"); } catch { return null; }
 }
 
 /**
@@ -804,7 +842,7 @@ function saveGeom() {
     ? { ...(readGeom() ?? {}) }
     : { left: v.offsetLeft, top: v.offsetTop, width: v.offsetWidth, height: v.offsetHeight };
   g.max = maxed;
-  try { localStorage.setItem(GEOM_KEY, JSON.stringify(g)); } catch { /* private mode */ }
+  try { localStorage.setItem(geomKey(), JSON.stringify(g)); } catch { /* private mode */ }
 }
 
 /** Put the window back where it was, size AND maximised state. Used on open. */

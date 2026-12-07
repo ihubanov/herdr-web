@@ -387,6 +387,26 @@ async function runningBrowser(paneId: string): Promise<{ n: number; url: string 
  * started with, so a change applies to browsers started after it.
  */
 const CDP_MODE = (process.env.HERDR_WEB_CDP_MODE || "").trim().toLowerCase() === "exclusive" ? "exclusive" : "co-drive";
+/**
+ * Open a view for whoever is watching the pane the moment an agent offers it,
+ * instead of waiting for a click on "view". HERDR_WEB_AUTO_OPEN=0 turns it off.
+ */
+const AUTO_OPEN = !/^(0|off|false|no)$/i.test((process.env.HERDR_WEB_AUTO_OPEN ?? "").trim());
+
+/**
+ * An agent asks for a view to come to the front with the pane token
+ * view_request: "pane" for its own browser, or an extra view's id, optionally
+ * followed by ":<anything>". A watcher acts on each new value once, so a
+ * changed suffix asks again for the same view. Unknown ids are ignored.
+ */
+function viewRequestOf(tokens: Record<string, string>): { id: string; key: string } | null {
+  const key = String(tokens.view_request ?? "").trim();
+  if (!key) return null;
+  const id = key.split(":")[0];
+  if (id !== "pane" && !VIEWS.views.some((v) => v.id === id)) return null;
+  return { id, key };
+}
+const VIEW_REQUEST_TTL_MS = 60_000;
 
 /** Extra views beside "View" (see views.ts). Read once at start; none when unset. */
 const VIEWS = loadViews(process.env.HERDR_WEB_VIEWS);
@@ -1676,6 +1696,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
           defaultLaunchCmd: DEFAULT_LAUNCH_CMD,
           lockLaunch: LOCK_LAUNCH,
           cdpMode: CDP_MODE,
+          autoOpen: AUTO_OPEN,
           // A url view refused by the iframe policy is still listed, with the
           // reason, so its button can say why instead of vanishing.
           views: VIEWS.views.map((v) => {
@@ -1792,6 +1813,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
           // blank terminal.
           tui: !!tokens.pane_tui,
           iframe, iframeRejected, iframePolicy: IFRAME_POLICY,
+          viewRequest: viewRequestOf(tokens),
         });
       }
 
@@ -1956,6 +1978,22 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
         const scope = paneScope(req);
         if (scope && scope !== paneId) return Response.json({ error: "this token is for another pane" }, { status: 403 });
         if (scope && action.startsWith("brain")) return Response.json({ error: "not with a pane token" }, { status: 403 });
+
+        // Bring a view to the front for whoever watches this pane: its own
+        // browser ("pane") or an extra view. Only asks; starts nothing.
+        if (action === "view") {
+          const id = String(b?.view ?? "pane");
+          if (id !== "pane" && !VIEWS.views.some((v) => v.id === id)) {
+            return Response.json({ error: `no view "${id}"`, views: VIEWS.views.map((v) => v.id) }, { status: 404 });
+          }
+          await call("pane.report_metadata", {
+            // Its own source: a source's report replaces that source's tokens,
+            // and "herdr-web" holds the pane's iframe_url.
+            pane_id: paneId, source: "herdr-web-view",
+            tokens: { view_request: `${id}:${Date.now()}` }, ttl_ms: VIEW_REQUEST_TTL_MS,
+          });
+          return Response.json({ ok: true, view: id, auto_open: AUTO_OPEN });
+        }
 
         const here = dirname(new URL(import.meta.url).pathname);
         const tools = join(here, "..", "..", "tools");
